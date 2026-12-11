@@ -4,7 +4,7 @@ A 股、美股、债券、黄金、加密资产五类资产现在各自站在历
 
 这是公开版，自用版以后在它的基础上另做，不合并。
 
-## 现在做到哪（2026-11-20）
+## 现在做到哪（2026-12-11）
 
 - 站点完成：总览、五个市场页、「我的规则与体检」，共七页。纯静态，不需要构建。
 - 数据脚本完成：一条命令抓取、计算、写出 JSON。不需要任何 token。
@@ -15,11 +15,14 @@ A 股、美股、债券、黄金、加密资产五类资产现在各自站在历
 - Cloudflare 的 `coordinates` CNAME 已指向 EdgeOne，代理为仅 DNS。EdgeOne 免费 HTTPS 证书已签发并部署，后续自动续期；HTTP 请求以 301 跳转到 HTTPS。源站地址为 `asset-coordinates.vercel.app`，回源 Host 使用 `coordinates.longarcsociety.com`，以直接取得正式站内容。
 - Long Arc 的 Works 页已发布，入口为 https://www.longarcsociety.com/works/asset-coordinates ，在线使用指向正式子域名。
 - 每日更新已启用，北京时间 07:00、19:00。运行副本在 `~/.local/share/asset-coordinates/`，保留 `cache/`，只提交 `site/data/`，休眠错过的时段跳过。发布后直接通过正式域名核验 `summary.json` 的生成时间；2026-11-20 已手动跑完更新、推送、部署核验全流程。
+- 2026-12-11 修复美股两个长期失败的来源：Multpl 连接不可用，改为 Testfolio 的公开历史表格，仍以 Robert Shiller 数据为基础，页面同步注明新来源。CAPE 从 1881 年起，末端使用有真实日期的最新估算；标普月度价格从 1871 年起，仅取完整月份的均价。历史修订可能使旧读数小幅变化；分位权重、规则条件及美股回撤阶梯均未改动。
+- 新来源会校验历史长度、连续月份、重复日期及最新读数日期；超过 10 天未更新的网页读数视为失败，沿用缓存并标记。测试覆盖最新估算日期、完整月份与单日收盘价的区分、坏页面及过时响应。
 
 ## 怎么跑
 
 ```bash
 npm run update    # 抓数据并重算，写入 site/data/*.json，约半分钟
+npm test          # 验证美股历史表格解析与日期检查
 npm run serve     # 本地预览 http://localhost:4173
 ```
 
@@ -29,6 +32,7 @@ npm run serve     # 本地预览 http://localhost:4173
 
 ```
 scripts/update-data.mjs   抓取、指标与位置分计算，唯一的数据脚本
+scripts/market-history.mjs 美股历史表格解析与新读数日期检查
 site/                     站点成品
   *.html                  七个页面的壳，内容由 JS 渲染
   assets/site.css         Brand Kit 网页样板的原样副本，不要在这里改
@@ -83,7 +87,7 @@ cache/                    各数据源上一次成功的原始数据（不进 gi
 
 后台任务读不到 `~/Documents`。定时任务要么在能读到的位置跑一份副本，要么先确认运行环境的权限。本地预览服务遇到过同样的问题。
 
-## 数据源（2026-11-12 实测可用）
+## 数据源（2026-12-11 更新）
 
 | 用途 | 来源 | 备注 |
 | --- | --- | --- |
@@ -92,7 +96,7 @@ cache/                    各数据源上一次成功的原始数据（不进 gi
 | 300ETF 期权隐含波动率 | 期权论坛 CSV | 非官方，第 13 列是收盘 |
 | 美债、实际利率、CPI | FRED CSV 下载 | 不需要 key |
 | 标普 500、黄金期货日线 | Yahoo Finance | 必须用 curl 取，node fetch 会被拒（403） |
-| 席勒市盈率、标普月度价格 | multpl.com 表格 | 抓网页表格，改版会失效 |
+| 席勒市盈率、标普月度价格 | Testfolio 公开历史表格（Robert Shiller 数据集） | CAPE 含最新日度估算；月度价格仅完整月份，改版或日期异常时使用缓存并标记 |
 | VIX | Cboe 官网 CSV | |
 | 月度金价 | datahub.io | 1971 年起使用 |
 | 人民币金价 | 上海黄金交易所 | POST 请求 |

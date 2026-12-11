@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseMarketHistory, requireRecentQuote } from "./market-history.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CACHE = join(ROOT, "cache");
@@ -33,13 +34,14 @@ async function httpText(url, { curl = false, post = false, headers = {} } = {}) 
 }
 
 // 取一份原始数据并解析；失败时退回缓存。parse 抛错也算失败，避免把坏数据写进缓存。
-async function source(name, loader, parse) {
+async function source(name, loader, parse, validate = () => {}) {
   const file = join(CACHE, name + ".txt");
   const meta = join(CACHE, name + ".meta.json");
   try {
     const raw = await loader();
     const parsed = parse(raw);
     if (!parsed || (parsed.d && parsed.d.length === 0)) throw new Error("empty");
+    validate(parsed);
     writeFileSync(file, raw);
     writeFileSync(meta, JSON.stringify({ fetchedAt: new Date().toISOString() }));
     fetchLog.push({ name, ok: true });
@@ -72,13 +74,6 @@ const parseYahoo = (raw) => {
   const r = JSON.parse(raw).chart.result[0];
   const c = r.indicators.quote[0].close;
   return clean(r.timestamp.map((t, i) => [ymd(t * 1000), c[i] == null ? NaN : +c[i]]));
-};
-const MON = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12" };
-const parseMultpl = (raw) => {
-  const m = [...raw.matchAll(/<td>([A-Z][a-z]{2}) (\d+), (\d{4})<\/td>\s*<td>\s*(?:&#x2002;)?\s*([\d.,]+)/g)];
-  const seen = new Map(); // 每月只留最新一条
-  for (const x of m) { const k = `${x[3]}-${MON[x[1]]}-01`; if (!seen.has(k)) seen.set(k, +x[4].replace(/,/g, "")); }
-  return clean([...seen.entries()]);
 };
 const csindex = (code) => () => httpText(`https://www.csindex.com.cn/csindex-home/perf/index-perf?indexCode=${code}&startDate=20050101&endDate=${today.replace(/-/g, "")}`);
 const fred = (id) => () => httpText(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}`);
@@ -192,7 +187,7 @@ function buildScore(axis, comps, opt = {}) {
 const daysOld = (d) => Math.round((new Date(today) - new Date(d)) / 864e5);
 const tile = (key, value, asOfDate, extra = {}) => ({ key, value, asOf: asOfDate, ageDays: daysOld(asOfDate), ...extra });
 const write = (name, obj) => { writeFileSync(join(OUT, name + ".json"), JSON.stringify(obj)); log(`  → site/data/${name}.json`); };
-const src = (name, provider, url, s) => ({ name, provider, url, asOf: s && s.d.length ? lastD(s) : null, stale: !!(s && s.stale) });
+const src = (name, provider, url, s) => ({ name, provider, url, asOf: s && s.d.length ? s.asOf || lastD(s) : null, stale: !!(s && s.stale) });
 
 // ═════════ 抓取 ═════════
 log("抓取数据…");
@@ -233,8 +228,8 @@ const spx = await source("yahoo-GSPC", yahoo("^GSPC"), parseYahoo);
 const goldD = await source("yahoo-GC", yahoo("GC=F"), parseYahoo);
 const vix = await source("cboe-vix", () => httpText("https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"), (raw) =>
   clean(raw.trim().split("\n").slice(1).map((l) => { const c = l.split(","); const [m, d, y] = c[0].split("/"); return [`${y}-${m}-${d}`, +c[4]]; })));
-const cape = await source("multpl-cape", () => httpText("https://www.multpl.com/shiller-pe/table/by-month"), parseMultpl);
-const spxM = await source("multpl-sp500", () => httpText("https://www.multpl.com/s-p-500-historical-prices/table/by-month"), parseMultpl);
+const cape = await source("testfolio-cape", () => httpText("https://testfol.io/charts/shiller-pe/table/by-month", { curl: true }), (raw) => parseMarketHistory(raw, "cape"), requireRecentQuote);
+const spxM = await source("testfolio-sp500", () => httpText("https://testfol.io/charts/s-p-500-historical-prices/table/by-month", { curl: true }), (raw) => parseMarketHistory(raw, "sp500"), requireRecentQuote);
 const goldM = await source("datahub-gold", () => httpText("https://datahub.io/core/gold-prices/r/monthly.csv"), (raw) =>
   clean(raw.trim().split("\n").slice(1).map((l) => { const [d, v] = l.split(","); return [d + "-01", +v]; })));
 const sge = await source("sge-au9999", () => httpText("https://www.sge.com.cn/graph/Dailyhq?instid=Au99.99", { post: true }), (raw) =>
@@ -351,19 +346,20 @@ log("计算美股…");
     tiles: [
       tile("dd", round(last(dd), 1), lastD(dd), { peakDate: spx.d[spx.v.indexOf(Math.max(...spx.v))], stale: spx.stale }),
       tile("cape", round(last(cape), 1), lastD(cape), { pct: round(last(capePct), 0), stale: cape.stale }),
-      tile("ecy", round(last(ecy)), lastD(ecy), { pct: round(last(ecyPct), 0), real: round(last(usReal)), stale: usReal.stale }),
+      tile("ecy", round(last(ecy)), lastD(ecy), { pct: round(last(ecyPct), 0), real: round(last(usReal)), stale: usReal.stale || cape.stale }),
       tile("vix", round(last(vix), 1), lastD(vix), { pct: round(last(vixPct), 0), stale: vix.stale }),
     ],
     series: { spx: r2(spx), cape: r2(cape), capePct: r2(capePct, 1), ecy: r2(ecy), vix: r2(vix) },
     tables: { episodes: eps, hold, fwdCape: fwd },
     sources: [
       src("标普 500 日线（1927 年起，价格口径）", "Yahoo Finance ^GSPC", "https://finance.yahoo.com", spx),
-      src("席勒市盈率、标普 500 月度价格（1871 年起）", "multpl.com（整理自 Robert Shiller 数据集）", "https://www.multpl.com/shiller-pe", cape),
+      src("席勒市盈率（1881 年起，末端为最新估算）", "Testfolio（Robert Shiller 历史数据与最新估算）", "https://testfol.io/charts/shiller-pe/table/by-month", cape),
+      src("标普 500 月度均价（1871 年起，仅完整月份）", "Testfolio（Robert Shiller 数据集）", "https://testfol.io/charts/s-p-500-historical-prices/table/by-month", spxM),
       src("VIX 恐慌指数", "芝加哥期权交易所 Cboe", "https://www.cboe.com/tradable_products/vix/vix_historical_data/", vix),
       src("美国 10 年期通胀保值债券实际利率", "美联储圣路易斯分行 FRED（DFII10）", "https://fred.stlouisfed.org/series/DFII10", usReal),
     ],
   });
-  pushSummary("us", "美股", score, { label: "席勒市盈率", value: last(cape).toFixed(1), note: `${Math.round(last(capePct))}% 分位` }, lastD(spx), spx.stale);
+  pushSummary("us", "美股", score, { label: "席勒市盈率", value: last(cape).toFixed(1), note: `${Math.round(last(capePct))}% 分位` }, lastD(spx), spx.stale || cape.stale || spxM.stale);
 }
 
 // ═════════ 债券 ═════════
